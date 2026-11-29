@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">LlamaZ</string>
+    <string name="nav_camera">Kamera</string>
+    <string name="nav_models">Model GGUF</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="engine_label">llama.cpp</string>
+    <string name="status_ready">SIAP</string>
+    <string name="status_loading">MEMUAT</string>
+    <string name="status_no_model">BELUM ADA MODEL</string>
+    <string name="camera_permission_title">Akses Kamera Diperlukan</string>
+    <string name="camera_permission_desc">LlamaZ membaca teks langsung dari kamera menggunakan ML Kit OCR lalu menerjemahkannya secara lokal memakai engine llama.cpp.</string>
+    <string name="grant_camera_button">Aktifkan Kamera</string>
+    <string name="manual_mode_button">Coba Mode Teks Manual</string>
+    <string name="live_auto">AUTO LIVE</string>
+    <string name="manual_snap">JEPRET</string>
+    <string name="setup_model_cta">Pasang Model Ringan</string>
+    <string name="import_gguf_button">Impor File .GGUF Lokal</string>
+    <string name="no_history_title">Belum Ada Riwayat</string>
+    <string name="no_history_desc">Arahkan kamera ke teks atau gunakan terjemahan manual untuk melihat hasil dari llama.cpp di sini.</string>
+</resources>

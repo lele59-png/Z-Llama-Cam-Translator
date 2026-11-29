@@ -1,0 +1,6 @@
+{
+  "name": "LlamaZ",
+  "description": "Live camera translator powered by on-device llama.cpp and lightweight GGUF models with a black, red, and white tactical HUD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
