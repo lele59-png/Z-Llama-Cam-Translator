@@ -51,39 +51,39 @@ data class TranslationRecord(
 object ModelCatalog {
     val lightweightModels: List<GgufModelSpec> = listOf(
         GgufModelSpec(
-            id = "smollm2-135m",
-            name = "SmolLM2 135M Instruct",
-            fileName = "SmolLM2-135M-Instruct-Q4_K_M.gguf",
-            paramsLabel = "135M",
-            quantLabel = "Q4_K_M",
-            approxSizeMb = 105,
-            minRamGb = "2 GB RAM",
-            badge = "PALING RINGAN",
-            description = "Model super ringan (~105 MB) untuk respons instan di perangkat Android hemat memori.",
-            downloadUrl = "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf?download=true"
-        ),
-        GgufModelSpec(
             id = "gemma-3-270m",
             name = "Gemma 3 270M IT",
             fileName = "gemma-3-270m-it-Q4_K_M.gguf",
             paramsLabel = "270M",
             quantLabel = "Q4_K_M",
             approxSizeMb = 253,
-            minRamGb = "3 GB RAM",
-            badge = "SEIMBANG",
-            description = "Model ringkas Google generasi baru (~253 MB) dengan kualitas instruksi & terjemahan bersih.",
+            minRamGb = "2 GB RAM",
+            badge = "PALING RINGAN",
+            description = "Model super ringan (~253 MB) generasi baru dari Google, cepat di CPU HP & mendukung terjemahan dasar.",
             downloadUrl = "https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q4_K_M.gguf?download=true"
         ),
         GgufModelSpec(
-            id = "qwen25-05b",
-            name = "Qwen 2.5 0.5B Instruct",
+            id = "qwen25-05b-q2k",
+            name = "Qwen 2.5 0.5B (Ringan)",
+            fileName = "qwen2.5-0.5b-instruct-q2_k.gguf",
+            paramsLabel = "0.5B",
+            quantLabel = "Q2_K",
+            approxSizeMb = 339,
+            minRamGb = "3 GB RAM",
+            badge = "REKOMENDASI TERJEMAHAN",
+            description = "Sangat bagus untuk Indonesia ↔ Inggris, Jepang, Korea, Mandarin, Arab & 29+ bahasa (~339 MB).",
+            downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q2_k.gguf?download=true"
+        ),
+        GgufModelSpec(
+            id = "qwen25-05b-q4km",
+            name = "Qwen 2.5 0.5B (Presisi)",
             fileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
             paramsLabel = "0.5B",
             quantLabel = "Q4_K_M",
-            approxSizeMb = 491,
+            approxSizeMb = 398,
             minRamGb = "4 GB RAM",
-            badge = "MULTIBAHASA",
-            description = "Terjemahan akurat untuk 29+ bahasa (Indonesia, Inggris, Jepang, Korea, Mandarin, Arab).",
+            badge = "AKURASI TERBAIK",
+            description = "Kualitas terjemahan paling akurat dan natural untuk kalimat panjang multibahasa (~398 MB).",
             downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf?download=true"
         )
     )

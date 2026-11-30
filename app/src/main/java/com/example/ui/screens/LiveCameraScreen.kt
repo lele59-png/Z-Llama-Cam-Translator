@@ -39,25 +39,33 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -89,6 +97,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.camera.OcrFrameResult
 import com.example.camera.TextRecognitionAnalyzer
+import com.example.data.DownloadState
 import com.example.data.EngineState
 import com.example.data.LanguageOption
 import com.example.ui.LlamaZUiState
@@ -113,12 +122,16 @@ fun LiveCameraScreen(
     uiState: LlamaZUiState,
     onOcrFrame: (OcrFrameResult) -> Unit,
     onSnapOrUnfreeze: () -> Unit,
+    onTranslateOcrNow: () -> Unit,
+    onStopTranslation: () -> Unit,
     onToggleTorch: () -> Unit,
     onToggleAutoLive: (Boolean) -> Unit,
     onSwapLanguages: () -> Unit,
     onSelectLanguages: (String, String) -> Unit,
     onManualTranslate: (String) -> Unit,
     onSpeakTranslation: (String, String) -> Unit,
+    onQuickInstallModel: () -> Unit,
+    onCancelDownload: () -> Unit,
     onOpenModelHub: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -140,7 +153,6 @@ fun LiveCameraScreen(
         }
     }
 
-    var showLanguageDialog by remember { mutableStateOf(false) }
     var showManualInputDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -156,6 +168,8 @@ fun LiveCameraScreen(
             )
             HudOverlay(
                 blocks = uiState.ocrBlocks,
+                imageWidth = uiState.ocrImageWidth,
+                imageHeight = uiState.ocrImageHeight,
                 isScanning = uiState.settings.autoTranslateLive && !uiState.isFrozen,
                 isFrozen = uiState.isFrozen,
                 modifier = Modifier.fillMaxSize()
@@ -191,13 +205,13 @@ fun LiveCameraScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(290.dp)
+                .height(310.dp)
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
                             Color.Transparent,
-                            ObsidianBlack.copy(alpha = 0.78f),
-                            ObsidianBlack.copy(alpha = 0.96f)
+                            ObsidianBlack.copy(alpha = 0.80f),
+                            ObsidianBlack.copy(alpha = 0.97f)
                         )
                     )
                 )
@@ -231,7 +245,12 @@ fun LiveCameraScreen(
                     sourceLang = LanguageOption.fromCode(uiState.settings.sourceLangCode),
                     targetLang = LanguageOption.fromCode(uiState.settings.targetLangCode),
                     onSwap = onSwapLanguages,
-                    onOpenPicker = { showLanguageDialog = true }
+                    onSelectSource = { srcCode ->
+                        onSelectLanguages(srcCode, uiState.settings.targetLangCode)
+                    },
+                    onSelectTarget = { tgtCode ->
+                        onSelectLanguages(uiState.settings.sourceLangCode, tgtCode)
+                    }
                 )
             }
 
@@ -245,7 +264,11 @@ fun LiveCameraScreen(
             ) {
                 TranslationHudCard(
                     uiState = uiState,
+                    onQuickInstallModel = onQuickInstallModel,
+                    onCancelDownload = onCancelDownload,
                     onOpenModelHub = onOpenModelHub,
+                    onTranslateNow = onTranslateOcrNow,
+                    onStopTranslation = onStopTranslation,
                     onCopy = { text ->
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("LlamaZ Translation", text))
@@ -267,18 +290,6 @@ fun LiveCameraScreen(
                 )
             }
         }
-    }
-
-    if (showLanguageDialog) {
-        LanguagePickerDialog(
-            currentSourceCode = uiState.settings.sourceLangCode,
-            currentTargetCode = uiState.settings.targetLangCode,
-            onDismiss = { showLanguageDialog = false },
-            onApply = { src, tgt ->
-                onSelectLanguages(src, tgt)
-                showLanguageDialog = false
-            }
-        )
     }
 
     if (showManualInputDialog) {
@@ -412,7 +423,6 @@ private fun TopHudBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Engine Status Chip
             val (badgeBg, dotColor, statusText) = when (engineState) {
                 is EngineState.Ready -> Triple(ReadyEmeraldBg, ReadyEmerald, engineState.modelName)
                 is EngineState.Loading -> Triple(ElevatedSurface, WarningAmber, "MEMUAT...")
@@ -478,14 +488,18 @@ private fun LanguageSelectorBar(
     sourceLang: LanguageOption,
     targetLang: LanguageOption,
     onSwap: () -> Unit,
-    onOpenPicker: () -> Unit
+    onSelectSource: (String) -> Unit,
+    onSelectTarget: (String) -> Unit
 ) {
+    var sourceMenuExpanded by remember { mutableStateOf(false) }
+    var targetMenuExpanded by remember { mutableStateOf(false) }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("language_selector_bar"),
         shape = RoundedCornerShape(14.dp),
-        color = CharcoalSurface.copy(alpha = 0.88f),
+        color = CharcoalSurface.copy(alpha = 0.90f),
         border = BorderStroke(1.dp, PanelBorder)
     ) {
         Row(
@@ -495,28 +509,82 @@ private fun LanguageSelectorBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenPicker)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Column {
-                    Text(
-                        text = "DARI",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MutedZinc
+            // Source Language Material 3 Dropdown Menu
+            Box(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .testTag("source_language_dropdown_trigger")
+                        .clickable { sourceMenuExpanded = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "DARI",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedZinc
+                        )
+                        Text(
+                            text = sourceLang.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Pilih bahasa sumber",
+                        tint = MutedZinc
                     )
-                    Text(
-                        text = sourceLang.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = PureWhite,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                }
+
+                DropdownMenu(
+                    expanded = sourceMenuExpanded,
+                    onDismissRequest = { sourceMenuExpanded = false },
+                    containerColor = CharcoalSurface,
+                    border = BorderStroke(1.dp, PanelBorder),
+                    modifier = Modifier
+                        .widthIn(min = 200.dp)
+                        .heightIn(max = 320.dp)
+                        .testTag("source_language_dropdown_menu")
+                ) {
+                    LanguageOption.entries.forEach { lang ->
+                        val isSelected = lang.code == sourceLang.code
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = lang.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = CrimsonRed
+                                    )
+                                }
+                            } else null,
+                            colors = MenuDefaults.itemColors(
+                                textColor = if (isSelected) PureWhite else MutedZinc,
+                                trailingIconColor = CrimsonRed
+                            ),
+                            modifier = Modifier
+                                .testTag("source_language_option_${lang.code}")
+                                .background(if (isSelected) CrimsonContainer else Color.Transparent),
+                            onClick = {
+                                sourceMenuExpanded = false
+                                onSelectSource(lang.code)
+                            }
+                        )
+                    }
                 }
             }
 
@@ -534,28 +602,86 @@ private fun LanguageSelectorBar(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenPicker)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                contentAlignment = Alignment.CenterEnd
-            ) {
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "KE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CrimsonRed
+            // Target Language Material 3 Dropdown Menu
+            Box(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .testTag("target_language_dropdown_trigger")
+                        .clickable { targetMenuExpanded = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Pilih bahasa target",
+                        tint = CrimsonRed
                     )
-                    Text(
-                        text = targetLang.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = PureWhite,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "KE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonRed
+                        )
+                        Text(
+                            text = targetLang.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = PureWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = targetMenuExpanded,
+                    onDismissRequest = { targetMenuExpanded = false },
+                    containerColor = CharcoalSurface,
+                    border = BorderStroke(1.dp, CrimsonRed.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .widthIn(min = 210.dp)
+                        .heightIn(max = 320.dp)
+                        .testTag("target_language_dropdown_menu")
+                ) {
+                    LanguageOption.targetLanguages.forEach { lang ->
+                        val isSelected = lang.code == targetLang.code
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = lang.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = CrimsonRed
+                                    )
+                                }
+                            } else null,
+                            colors = MenuDefaults.itemColors(
+                                textColor = if (isSelected) PureWhite else MutedZinc,
+                                trailingIconColor = CrimsonRed
+                            ),
+                            modifier = Modifier
+                                .testTag("target_language_option_${lang.code}")
+                                .background(if (isSelected) CrimsonContainer else Color.Transparent),
+                            onClick = {
+                                targetMenuExpanded = false
+                                onSelectTarget(lang.code)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -565,7 +691,11 @@ private fun LanguageSelectorBar(
 @Composable
 private fun TranslationHudCard(
     uiState: LlamaZUiState,
+    onQuickInstallModel: () -> Unit,
+    onCancelDownload: () -> Unit,
     onOpenModelHub: () -> Unit,
+    onTranslateNow: () -> Unit,
+    onStopTranslation: () -> Unit,
     onCopy: (String) -> Unit,
     onSpeak: (String) -> Unit
 ) {
@@ -582,61 +712,132 @@ private fun TranslationHudCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (uiState.engineState is EngineState.NoModel) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+            if (uiState.engineState is EngineState.NoModel || uiState.engineState is EngineState.Error) {
+                val dl = uiState.downloadState as? DownloadState.Downloading
+                if (dl != null) {
+                    val downloadedMb = dl.downloadedBytes / (1024f * 1024f)
+                    val totalMb = dl.totalBytes / (1024f * 1024f)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Mengunduh Model Qwen 2.5 0.5B...",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = PureWhite
+                            )
+                            TextButton(onClick = onCancelDownload) {
+                                Text("Batal", color = SignalRed)
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = { dl.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = CrimsonRed,
+                            trackColor = PanelBorder
+                        )
+                        Text(
+                            text = String.format(
+                                "%.1f / %.1f MB (%.1f MB/s)",
+                                downloadedMb,
+                                totalMb,
+                                dl.speedMbps
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedZinc
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "Model GGUF Belum Terpasang",
                             style = MaterialTheme.typography.titleSmall,
                             color = PureWhite
                         )
                         Text(
-                            text = "Pasang SmolLM2 135M (~105 MB) atau Gemma 3 270M agar llama.cpp menerjemahkan offline.",
+                            text = "Pasang model ringan Qwen 2.5 0.5B (~339 MB) untuk terjemahan akurat Indonesia & multibahasa di llama.cpp.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MutedZinc
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onQuickInstallModel,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_install_hud_button"),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CrimsonRed,
+                                    contentColor = PureWhite
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Pasang Cepat",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onOpenModelHub,
+                                modifier = Modifier.testTag("setup_model_hud_button"),
+                                border = BorderStroke(1.dp, PureWhite),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = PureWhite),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = "Pilih Model",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Button(
-                        onClick = onOpenModelHub,
-                        modifier = Modifier.testTag("setup_model_hud_button"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CrimsonRed,
-                            contentColor = PureWhite
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.setup_model_cta),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
+                }
+            } else if (uiState.engineState is EngineState.Loading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = WarningAmber,
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = "Memuat ${(uiState.engineState as EngineState.Loading).modelName} ke memori llama.cpp...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PureWhite
+                    )
                 }
             }
 
-            // Detected OCR Text Row
+            // Detected OCR Text Row with explicit Translate Now trigger
             if (uiState.ocrText.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(ObsidianBlack.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .background(ObsidianBlack.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
                             .width(3.dp)
-                            .height(28.dp)
+                            .height(30.dp)
                             .background(PureWhite, RoundedCornerShape(2.dp))
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "OCR TERDETEKSI",
+                            text = "TEKS OCR",
                             style = MaterialTheme.typography.labelSmall,
                             color = MutedZinc
                         )
@@ -648,10 +849,29 @@ private fun TranslationHudCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (uiState.engineState is EngineState.Ready && !uiState.isTranslating) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("translate_ocr_now_button")
+                                .clickable(onClick = onTranslateNow),
+                            shape = RoundedCornerShape(8.dp),
+                            color = CrimsonContainer,
+                            border = BorderStroke(1.dp, CrimsonRed)
+                        ) {
+                            Text(
+                                text = "Terjemahkan",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PureWhite,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
             } else if (uiState.engineState is EngineState.Ready) {
                 Text(
-                    text = "Arahkan kamera ke teks cetak atau ketuk ikon keyboard untuk terjemahan manual...",
+                    text = "Arahkan kamera ke teks cetak atau ketuk TEKS untuk menerjemahkan kalimat.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedZinc
                 )
@@ -722,13 +942,24 @@ private fun TranslationHudCard(
                                         fontWeight = FontWeight.SemiBold
                                     ),
                                     color = PureWhite,
-                                    maxLines = 4,
+                                    maxLines = 5,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
 
-                        if (uiState.translatedText.isNotBlank()) {
+                        if (uiState.isTranslating) {
+                            IconButton(
+                                onClick = onStopTranslation,
+                                modifier = Modifier.testTag("stop_translation_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Stop,
+                                    contentDescription = "Hentikan inferensi",
+                                    tint = SignalRed
+                                )
+                            }
+                        } else if (uiState.translatedText.isNotBlank()) {
                             Row {
                                 IconButton(
                                     onClick = { onSpeak(uiState.translatedText) },
@@ -774,7 +1005,6 @@ private fun BottomActionDeck(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        // Auto Live Toggle Pill
         Surface(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
@@ -803,7 +1033,6 @@ private fun BottomActionDeck(
             }
         }
 
-        // Tactile Crimson-White Shutter / Freeze Trigger
         Box(
             modifier = Modifier
                 .size(72.dp)
@@ -832,7 +1061,6 @@ private fun BottomActionDeck(
             }
         }
 
-        // Manual Text Input / Quick Test Button
         Surface(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
@@ -947,102 +1175,6 @@ private fun CameraPermissionFallback(
             }
         }
     }
-}
-
-@Composable
-private fun LanguagePickerDialog(
-    currentSourceCode: String,
-    currentTargetCode: String,
-    onDismiss: () -> Unit,
-    onApply: (String, String) -> Unit
-) {
-    var selectedSource by remember { mutableStateOf(currentSourceCode) }
-    var selectedTarget by remember { mutableStateOf(currentTargetCode) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CharcoalSurface,
-        titleContentColor = PureWhite,
-        textContentColor = PureWhite,
-        title = {
-            Text(
-                text = "Pilih Bahasa Terjemahan",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "BAHASA SUMBER (OCR)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MutedZinc
-                )
-                LanguageOption.entries.forEach { lang ->
-                    val isSelected = lang.code == selectedSource
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedSource = lang.code },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) CrimsonContainer else ElevatedSurface,
-                        border = BorderStroke(1.dp, if (isSelected) CrimsonRed else PanelBorder)
-                    ) {
-                        Text(
-                            text = lang.displayName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = PureWhite,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = PanelBorder)
-
-                Text(
-                    text = "BAHASA TARGET (OUTPUT)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CrimsonRed
-                )
-                LanguageOption.targetLanguages.forEach { lang ->
-                    val isSelected = lang.code == selectedTarget
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedTarget = lang.code },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) CrimsonContainer else ElevatedSurface,
-                        border = BorderStroke(1.dp, if (isSelected) PureWhite else PanelBorder)
-                    ) {
-                        Text(
-                            text = lang.displayName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = PureWhite,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onApply(selectedSource, selectedTarget) },
-                colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed, contentColor = PureWhite)
-            ) {
-                Text("Terapkan")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal", color = MutedZinc)
-            }
-        }
-    )
 }
 
 @Composable

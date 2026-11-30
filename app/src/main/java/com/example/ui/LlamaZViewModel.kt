@@ -14,6 +14,7 @@ import com.example.data.InstalledModel
 import com.example.data.LanguageOption
 import com.example.data.LlamaEngine
 import com.example.data.LlamaZSettings
+import com.example.data.ModelCatalog
 import com.example.data.ModelDownloader
 import com.example.data.SettingsDataStore
 import com.example.data.TranslationRecord
@@ -40,6 +41,8 @@ data class LlamaZUiState(
     val isImportingFile: Boolean = false,
     val ocrText: String = "",
     val ocrBlocks: List<RecognizedBlockOverlay> = emptyList(),
+    val ocrImageWidth: Float = 1080f,
+    val ocrImageHeight: Float = 1920f,
     val isFrozen: Boolean = false,
     val isTorchOn: Boolean = false,
     val isTranslating: Boolean = false,
@@ -68,7 +71,9 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
     private var downloadJob: Job? = null
     private var translateJob: Job? = null
     private var lastAutoTranslateMs = 0L
-    private var lastSubmittedOcrText = ""
+    private var lastSubmittedNormalizedOcr = ""
+    private var lastCandidateOcr = ""
+    private var candidateStableCount = 0
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -94,11 +99,17 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
             refreshInstalledModels()
 
             val activePath = initialSettings.activeModelPath
-            if (activePath.isNotBlank() && File(activePath).exists()) {
-                val installed = _uiState.value.installedModels.firstOrNull { it.filePath == activePath }
-                val name = installed?.displayName ?: File(activePath).nameWithoutExtension
+            val modelToLoad = when {
+                activePath.isNotBlank() && File(activePath).exists() -> activePath
+                _uiState.value.installedModels.isNotEmpty() -> _uiState.value.installedModels.first().filePath
+                else -> ""
+            }
+
+            if (modelToLoad.isNotBlank()) {
+                val installed = _uiState.value.installedModels.firstOrNull { it.filePath == modelToLoad }
+                val name = installed?.displayName ?: File(modelToLoad).nameWithoutExtension
                 llamaEngine.loadModel(
-                    modelPath = activePath,
+                    modelPath = modelToLoad,
                     displayName = name,
                     threads = initialSettings.cpuThreads,
                     maxTokens = initialSettings.maxTokens,
@@ -130,7 +141,9 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 ocrText = result.fullText,
-                ocrBlocks = result.blocks
+                ocrBlocks = result.blocks,
+                ocrImageWidth = result.imageWidth,
+                ocrImageHeight = result.imageHeight
             )
         }
 
@@ -138,16 +151,41 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         if (state.engineState !is EngineState.Ready) return
         if (state.isTranslating) return
 
-        val cleaned = result.fullText.trim()
-        if (cleaned.length < 3) return
+        val normalized = result.fullText.replace(Regex("\\s+"), " ").trim()
+        if (normalized.length < 3) {
+            candidateStableCount = 0
+            return
+        }
+
+        // Wait for 2 consecutive similar OCR frames before auto-translating to avoid flicker noise
+        if (isTextSimilar(normalized, lastCandidateOcr)) {
+            candidateStableCount++
+        } else {
+            lastCandidateOcr = normalized
+            candidateStableCount = 1
+        }
+        if (candidateStableCount < 2) return
 
         val now = System.currentTimeMillis()
-        val significantlyChanged = !cleaned.equals(lastSubmittedOcrText, ignoreCase = true)
-        if (significantlyChanged && now - lastAutoTranslateMs >= 1600L) {
+        val changedEnough = !isTextSimilar(normalized, lastSubmittedNormalizedOcr)
+        if (changedEnough && now - lastAutoTranslateMs >= 1800L) {
             lastAutoTranslateMs = now
-            lastSubmittedOcrText = cleaned
-            translateText(cleaned, saveToHistory = false)
+            lastSubmittedNormalizedOcr = normalized
+            translateText(result.fullText.trim(), saveToHistory = false)
         }
+    }
+
+    private fun isTextSimilar(a: String, b: String): Boolean {
+        if (a.isBlank() || b.isBlank()) return false
+        val na = a.lowercase()
+        val nb = b.lowercase()
+        if (na == nb) return true
+        val wordsA = na.split(" ").filter { it.isNotBlank() }.toSet()
+        val wordsB = nb.split(" ").filter { it.isNotBlank() }.toSet()
+        if (wordsA.isEmpty() || wordsB.isEmpty()) return false
+        val intersection = wordsA.intersect(wordsB).size.toFloat()
+        val union = wordsA.union(wordsB).size.toFloat()
+        return (intersection / union) >= 0.80f
     }
 
     fun triggerManualSnapOrUnfreeze() {
@@ -159,18 +197,25 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
 
         val text = current.ocrText.trim()
         if (text.isBlank()) {
-            _toastEvents.tryEmit("Tidak ada teks terdeteksi di kamera. Arahkan ke teks atau pakai Mode Teks.")
+            _toastEvents.tryEmit("Tidak ada teks terdeteksi di kamera. Arahkan ke teks atau ketuk tombol TEKS.")
             return
         }
         _uiState.update { it.copy(isFrozen = true) }
-        lastSubmittedOcrText = text
+        lastSubmittedNormalizedOcr = text.replace(Regex("\\s+"), " ").trim()
+        translateText(text, saveToHistory = true)
+    }
+
+    fun translateCurrentOcrNow() {
+        val text = _uiState.value.ocrText.trim()
+        if (text.isBlank()) return
+        lastSubmittedNormalizedOcr = text.replace(Regex("\\s+"), " ").trim()
         translateText(text, saveToHistory = true)
     }
 
     fun translateCustomText(inputText: String) {
         val trimmed = inputText.trim()
         if (trimmed.isBlank()) return
-        lastSubmittedOcrText = trimmed
+        lastSubmittedNormalizedOcr = trimmed.replace(Regex("\\s+"), " ").trim()
         _uiState.update {
             it.copy(
                 ocrText = trimmed,
@@ -180,20 +225,28 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         translateText(trimmed, saveToHistory = true)
     }
 
+    fun stopTranslation() {
+        llamaEngine.cancelActiveGeneration()
+        translateJob?.cancel()
+        _uiState.update { it.copy(isTranslating = false) }
+    }
+
     fun translateText(text: String, saveToHistory: Boolean) {
         val state = _uiState.value
         val engine = state.engineState
         if (engine !is EngineState.Ready) {
             _uiState.update {
                 it.copy(
-                    translationError = "Pasang & aktifkan model GGUF di tab Model GGUF terlebih dahulu.",
+                    translationError = "Model GGUF belum terpasang. Ketuk tombol unduh di atas untuk memasang model ringan.",
                     isTranslating = false
                 )
             }
             return
         }
 
+        llamaEngine.cancelActiveGeneration()
         translateJob?.cancel()
+
         val sourceLang = LanguageOption.fromCode(state.settings.sourceLangCode)
         val targetLang = LanguageOption.fromCode(state.settings.targetLangCode)
 
@@ -278,9 +331,28 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setTargetLanguage(targetCode: String) {
+        val currentSource = _uiState.value.settings.sourceLangCode
+        setLanguages(currentSource, targetCode)
+    }
+
     fun setLanguages(sourceCode: String, targetCode: String) {
+        val safeTarget = if (sourceCode == targetCode && sourceCode != LanguageOption.AUTO.code) {
+            if (targetCode == LanguageOption.INDONESIAN.code) LanguageOption.ENGLISH.code
+            else LanguageOption.INDONESIAN.code
+        } else {
+            targetCode
+        }
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(
+                    sourceLangCode = sourceCode,
+                    targetLangCode = safeTarget
+                )
+            )
+        }
         viewModelScope.launch {
-            settingsStore.setLanguages(sourceCode, targetCode)
+            settingsStore.setLanguages(sourceCode, safeTarget)
             val currentText = _uiState.value.lastSourceTranslated.ifBlank { _uiState.value.ocrText }
             if (currentText.isNotBlank() && _uiState.value.engineState is EngineState.Ready) {
                 translateText(currentText, saveToHistory = false)
@@ -291,10 +363,21 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
     fun swapLanguages() {
         val current = _uiState.value.settings
         if (current.sourceLangCode == LanguageOption.AUTO.code) {
-            setLanguages(current.targetLangCode, LanguageOption.ENGLISH.code)
+            val newTarget = if (current.targetLangCode == LanguageOption.ENGLISH.code) {
+                LanguageOption.INDONESIAN.code
+            } else {
+                LanguageOption.ENGLISH.code
+            }
+            setLanguages(current.targetLangCode, newTarget)
         } else {
             setLanguages(current.targetLangCode, current.sourceLangCode)
         }
+    }
+
+    fun quickInstallRecommendedModel() {
+        val recommended = ModelCatalog.lightweightModels.firstOrNull { it.id == "qwen25-05b-q2k" }
+            ?: ModelCatalog.lightweightModels.first()
+        downloadModel(recommended)
     }
 
     fun downloadModel(spec: GgufModelSpec) {
@@ -357,6 +440,10 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
             res.onSuccess {
                 settingsStore.setActiveModelPath(model.filePath)
                 _toastEvents.tryEmit("llama.cpp aktif: ${model.displayName}")
+                val existingText = _uiState.value.ocrText.trim()
+                if (existingText.length >= 3) {
+                    translateText(existingText, saveToHistory = false)
+                }
             }.onFailure { err ->
                 _toastEvents.tryEmit(err.message ?: "Gagal memuat model")
             }
@@ -411,6 +498,7 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        llamaEngine.cancelActiveGeneration()
         translateJob?.cancel()
         downloadJob?.cancel()
         tts?.stop()

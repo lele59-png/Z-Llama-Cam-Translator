@@ -17,6 +17,8 @@ data class RecognizedBlockOverlay(
 data class OcrFrameResult(
     val fullText: String,
     val blocks: List<RecognizedBlockOverlay>,
+    val imageWidth: Float,
+    val imageHeight: Float,
     val timestampMs: Long
 )
 
@@ -61,28 +63,33 @@ class TextRecognitionAnalyzer(
 
         recognizer.process(inputImage)
             .addOnSuccessListener { visionText ->
-                val blocks = visionText.textBlocks.mapNotNull { block ->
-                    val cleaned = block.text.trim()
-                    val box = block.boundingBox
-                    if (cleaned.length < 2 || box == null) {
-                        null
-                    } else {
-                        RecognizedBlockOverlay(
-                            text = cleaned,
-                            normalizedBounds = RectF(
-                                (box.left / uprightWidth).coerceIn(0f, 1f),
-                                (box.top / uprightHeight).coerceIn(0f, 1f),
-                                (box.right / uprightWidth).coerceIn(0f, 1f),
-                                (box.bottom / uprightHeight).coerceIn(0f, 1f)
+                val blocks = visionText.textBlocks
+                    .mapNotNull { block ->
+                        val cleaned = block.text.replace(Regex("\\s+"), " ").trim()
+                        val box = block.boundingBox
+                        if (cleaned.length < 2 || box == null) {
+                            null
+                        } else {
+                            RecognizedBlockOverlay(
+                                text = cleaned,
+                                normalizedBounds = RectF(
+                                    (box.left / uprightWidth).coerceIn(0f, 1f),
+                                    (box.top / uprightHeight).coerceIn(0f, 1f),
+                                    (box.right / uprightWidth).coerceIn(0f, 1f),
+                                    (box.bottom / uprightHeight).coerceIn(0f, 1f)
+                                )
                             )
-                        )
+                        }
                     }
-                }
+                    .sortedBy { it.normalizedBounds.top }
+
                 val combined = blocks.joinToString("\n") { it.text }.trim()
                 onResult(
                     OcrFrameResult(
                         fullText = combined,
                         blocks = blocks,
+                        imageWidth = uprightWidth,
+                        imageHeight = uprightHeight,
                         timestampMs = System.currentTimeMillis()
                     )
                 )

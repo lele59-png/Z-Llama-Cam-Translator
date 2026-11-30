@@ -23,10 +23,13 @@ import androidx.compose.ui.unit.dp
 import com.example.camera.RecognizedBlockOverlay
 import com.example.ui.theme.CrimsonRed
 import com.example.ui.theme.PureWhite
+import kotlin.math.max
 
 @Composable
 fun HudOverlay(
     blocks: List<RecognizedBlockOverlay>,
+    imageWidth: Float,
+    imageHeight: Float,
     isScanning: Boolean,
     isFrozen: Boolean,
     modifier: Modifier = Modifier
@@ -46,22 +49,30 @@ fun HudOverlay(
         val w = size.width
         val h = size.height
 
-        // Draw recognized OCR text block bounding boxes
+        // Match PreviewView.ScaleType.FILL_CENTER aspect-ratio cropping
+        val imgW = imageWidth.coerceAtLeast(1f)
+        val imgH = imageHeight.coerceAtLeast(1f)
+        val scale = max(w / imgW, h / imgH)
+        val scaledW = imgW * scale
+        val scaledH = imgH * scale
+        val offsetX = (w - scaledW) / 2f
+        val offsetY = (h - scaledH) / 2f
+
         blocks.take(18).forEach { block ->
             val rect = block.normalizedBounds
-            val left = rect.left * w
-            val top = rect.top * h
-            val boxW = (rect.width() * w).coerceAtLeast(16f)
-            val boxH = (rect.height() * h).coerceAtLeast(12f)
+            val left = offsetX + rect.left * scaledW
+            val top = offsetY + rect.top * scaledH
+            val boxW = (rect.width() * scaledW).coerceAtLeast(16f)
+            val boxH = (rect.height() * scaledH).coerceAtLeast(12f)
 
             drawRoundRect(
-                color = CrimsonRed.copy(alpha = 0.12f),
+                color = CrimsonRed.copy(alpha = 0.14f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
                 cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
             )
             drawRoundRect(
-                color = if (isFrozen) PureWhite.copy(alpha = 0.85f) else CrimsonRed.copy(alpha = 0.85f),
+                color = if (isFrozen) PureWhite.copy(alpha = 0.9f) else CrimsonRed.copy(alpha = 0.9f),
                 topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
                 cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
@@ -73,7 +84,7 @@ fun HudOverlay(
         val frameLeft = w * 0.10f
         val frameRight = w * 0.90f
         val frameTop = h * 0.22f
-        val frameBottom = h * 0.68f
+        val frameBottom = h * 0.66f
         val cornerLen = 22.dp.toPx()
         val strokePx = 2.5.dp.toPx()
         val bracketColor = if (isFrozen) PureWhite else CrimsonRed
@@ -119,7 +130,6 @@ fun HudOverlay(
             style = Stroke(width = strokePx, cap = StrokeCap.Square)
         )
 
-        // Subtle animated crimson laser line when actively scanning
         if (isScanning && !isFrozen) {
             val scanY = h * scanProgress
             drawLine(

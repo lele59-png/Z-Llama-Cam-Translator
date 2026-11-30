@@ -3,17 +3,20 @@ package com.example.data
 import com.llamatik.library.platform.GenStream
 import com.llamatik.library.platform.LlamaBridge
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 sealed interface EngineState {
     data object NoModel : EngineState
@@ -56,11 +59,12 @@ class LlamaEngine {
         maxTokens: Int,
         temperature: Float
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching { LlamaBridge.nativeCancelGenerate() }
         engineMutex.withLock {
             runCatching {
                 val file = File(modelPath)
-                require(file.exists() && file.length() > 1_000_000L) {
-                    "File model GGUF tidak ditemukan atau rusak."
+                require(isValidGguf(file)) {
+                    "File model GGUF tidak valid atau belum selesai diunduh."
                 }
                 if (loadedPath == modelPath && _engineState.value is EngineState.Ready) {
                     applyParamsLocked(threads, maxTokens, temperature)
@@ -94,13 +98,17 @@ class LlamaEngine {
             }
         }
 
+    fun cancelActiveGeneration() {
+        runCatching { LlamaBridge.nativeCancelGenerate() }
+    }
+
     private fun applyParamsLocked(threads: Int, maxTokens: Int, temperature: Float) {
         LlamaBridge.updateGenerateParams(
             temperature = temperature,
             maxTokens = maxTokens,
             topP = 0.9f,
             topK = 40,
-            repeatPenalty = 1.1f,
+            repeatPenalty = 1.15f,
             contextLength = 1024,
             numThreads = threads,
             useMmap = true,
@@ -113,94 +121,135 @@ class LlamaEngine {
         sourceText: String,
         sourceLang: LanguageOption,
         targetLang: LanguageOption
-    ): Flow<TranslationStreamEvent> = callbackFlow {
-        val cleanedInput = sourceText.trim().take(600)
+    ): Flow<TranslationStreamEvent> = channelFlow {
+        val cleanedInput = sourceText
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(500)
+
         if (cleanedInput.isBlank()) {
-            trySend(TranslationStreamEvent.Failed("Teks kosong."))
-            close()
-            return@callbackFlow
+            send(TranslationStreamEvent.Failed("Teks kosong."))
+            return@channelFlow
         }
 
         if (_engineState.value !is EngineState.Ready) {
-            trySend(TranslationStreamEvent.Failed("Model GGUF belum dimuat ke llama.cpp."))
-            close()
-            return@callbackFlow
+            send(TranslationStreamEvent.Failed("Model GGUF belum dimuat ke llama.cpp."))
+            return@channelFlow
         }
 
-        engineMutex.lock()
-        val startMs = System.currentTimeMillis()
-        val builder = StringBuilder()
-        var chunkCount = 0
+        // Ask any ongoing native generation to stop cleanly before waiting for the mutex
+        cancelActiveGeneration()
 
-        val systemInstruction = buildString {
-            append("You are an accurate, concise translator. ")
-            if (sourceLang == LanguageOption.AUTO) {
-                append("Detect the source language and translate the user's text into ${targetLang.englishPromptName}. ")
-            } else {
-                append("Translate the user's text from ${sourceLang.englishPromptName} into ${targetLang.englishPromptName}. ")
+        engineMutex.withLock {
+            if (_engineState.value !is EngineState.Ready) {
+                send(TranslationStreamEvent.Failed("Model GGUF belum siap."))
+                return@withLock
             }
-            append("Output ONLY the translated text without quotes, explanations, or extra commentary.")
-        }
 
-        val userPrompt = "Text:\n$cleanedInput\n\nTranslation (${targetLang.englishPromptName}):"
+            val startMs = System.currentTimeMillis()
+            val builder = StringBuilder()
+            var chunkCount = 0
 
-        try {
-            LlamaBridge.generateStreamWithContext(
-                systemPrompt = systemInstruction,
-                contextBlock = "",
-                userPrompt = userPrompt,
-                callback = object : GenStream {
-                    override fun onDelta(text: String) {
-                        builder.append(text)
-                        chunkCount++
-                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                        val tps = chunkCount.toFloat() / (elapsed / 1000f)
+            val sourceClause = if (sourceLang == LanguageOption.AUTO) {
+                "the detected language"
+            } else {
+                sourceLang.englishPromptName
+            }
+
+            val systemPrompt =
+                "You are a precise offline translator. Translate from $sourceClause into ${targetLang.englishPromptName}. " +
+                    "Output ONLY the final ${targetLang.englishPromptName} translation. " +
+                    "Do not add quotes, notes, or explanations."
+
+            val contextBlock =
+                "Translation task: convert input text directly into natural ${targetLang.englishPromptName}."
+
+            val userPrompt =
+                "Translate into ${targetLang.englishPromptName}:\n$cleanedInput"
+
+            suspendCancellableCoroutine<Unit> { cont ->
+                val finished = AtomicBoolean(false)
+
+                cont.invokeOnCancellation {
+                    cancelActiveGeneration()
+                }
+
+                try {
+                    LlamaBridge.generateStreamWithContext(
+                        systemPrompt = systemPrompt,
+                        contextBlock = contextBlock,
+                        userPrompt = userPrompt,
+                        callback = object : GenStream {
+                            override fun onDelta(text: String) {
+                                if (finished.get()) return
+                                builder.append(text)
+                                chunkCount++
+                                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                                val tps = chunkCount.toFloat() / (elapsed / 1000f)
+                                val cleaned = cleanOutput(builder.toString())
+                                if (cleaned.isNotEmpty()) {
+                                    trySend(
+                                        TranslationStreamEvent.Delta(
+                                            accumulatedText = cleaned,
+                                            tokenCount = chunkCount,
+                                            tokensPerSec = tps,
+                                            elapsedMs = elapsed
+                                        )
+                                    )
+                                }
+                            }
+
+                            override fun onComplete() {
+                                if (!finished.compareAndSet(false, true)) return
+                                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                                val tps = chunkCount.toFloat() / (elapsed / 1000f)
+                                val finalOut = cleanOutput(builder.toString())
+                                if (finalOut.isBlank()) {
+                                    trySend(
+                                        TranslationStreamEvent.Failed(
+                                            "Model tidak menghasilkan teks. Coba pilih Qwen 2.5 0.5B atau ulangi."
+                                        )
+                                    )
+                                } else {
+                                    trySend(
+                                        TranslationStreamEvent.Completed(
+                                            finalText = finalOut,
+                                            tokenCount = chunkCount,
+                                            tokensPerSec = tps,
+                                            elapsedMs = elapsed
+                                        )
+                                    )
+                                }
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+
+                            override fun onError(message: String) {
+                                if (!finished.compareAndSet(false, true)) return
+                                trySend(
+                                    TranslationStreamEvent.Failed(
+                                        message.ifBlank { "Inferensi llama.cpp gagal" }
+                                    )
+                                )
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                        }
+                    )
+                } catch (t: Throwable) {
+                    if (finished.compareAndSet(false, true)) {
                         trySend(
-                            TranslationStreamEvent.Delta(
-                                accumulatedText = cleanOutput(builder.toString()),
-                                tokenCount = chunkCount,
-                                tokensPerSec = tps,
-                                elapsedMs = elapsed
+                            TranslationStreamEvent.Failed(
+                                t.message ?: "Terjadi kesalahan native llama.cpp"
                             )
                         )
-                    }
-
-                    override fun onComplete() {
-                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                        val tps = chunkCount.toFloat() / (elapsed / 1000f)
-                        trySend(
-                            TranslationStreamEvent.Completed(
-                                finalText = cleanOutput(builder.toString()),
-                                tokenCount = chunkCount,
-                                tokensPerSec = tps,
-                                elapsedMs = elapsed
-                            )
-                        )
-                        if (engineMutex.isLocked) engineMutex.unlock()
-                        close()
-                    }
-
-                    override fun onError(message: String) {
-                        trySend(TranslationStreamEvent.Failed(message.ifBlank { "Inferensi llama.cpp gagal" }))
-                        if (engineMutex.isLocked) engineMutex.unlock()
-                        close()
+                        if (cont.isActive) cont.resume(Unit)
                     }
                 }
-            )
-        } catch (t: Throwable) {
-            trySend(TranslationStreamEvent.Failed(t.message ?: "Terjadi kesalahan native llama.cpp"))
-            if (engineMutex.isLocked) engineMutex.unlock()
-            close()
-        }
-
-        awaitClose {
-            if (engineMutex.isLocked) {
-                runCatching { engineMutex.unlock() }
             }
         }
     }.flowOn(Dispatchers.IO)
 
     suspend fun unloadModel() = withContext(Dispatchers.IO) {
+        cancelActiveGeneration()
         engineMutex.withLock {
             if (loadedPath != null) {
                 runCatching { LlamaBridge.shutdown() }
@@ -210,13 +259,48 @@ class LlamaEngine {
         }
     }
 
+    private fun isValidGguf(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 1_000_000L) return false
+        return runCatching {
+            FileInputStream(file).use { fis ->
+                val header = ByteArray(4)
+                val read = fis.read(header)
+                read == 4 &&
+                    header[0] == 'G'.code.toByte() &&
+                    header[1] == 'G'.code.toByte() &&
+                    header[2] == 'U'.code.toByte() &&
+                    header[3] == 'F'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
     private fun cleanOutput(raw: String): String {
-        return raw
+        var text = raw
+            .replace("<|im_start|>assistant", "")
             .replace("<|im_end|>", "")
             .replace("<|endoftext|>", "")
+            .replace("<|eot_id|>", "")
+            .replace("<start_of_turn>model", "")
             .replace("<end_of_turn>", "")
             .trim()
-            .removeSurrounding("\"")
-            .trim()
+
+        val prefixes = listOf(
+            "Translation:",
+            "Translated text:",
+            "Terjemahan:",
+            "Output:",
+            "Result:",
+            "Answer:"
+        )
+        for (prefix in prefixes) {
+            if (text.startsWith(prefix, ignoreCase = true)) {
+                text = text.substring(prefix.length).trim()
+            }
+        }
+
+        if (text.startsWith("\"") && text.endsWith("\"") && text.length >= 2) {
+            text = text.substring(1, text.length - 1).trim()
+        }
+        return text
     }
 }

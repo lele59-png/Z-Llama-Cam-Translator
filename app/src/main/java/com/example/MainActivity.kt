@@ -192,12 +192,16 @@ fun LlamaZApp(
                     uiState = uiState,
                     onOcrFrame = viewModel::onOcrFrame,
                     onSnapOrUnfreeze = viewModel::triggerManualSnapOrUnfreeze,
+                    onTranslateOcrNow = viewModel::translateCurrentOcrNow,
+                    onStopTranslation = viewModel::stopTranslation,
                     onToggleTorch = viewModel::toggleTorch,
                     onToggleAutoLive = viewModel::setAutoTranslateLive,
                     onSwapLanguages = viewModel::swapLanguages,
                     onSelectLanguages = viewModel::setLanguages,
                     onManualTranslate = viewModel::translateCustomText,
                     onSpeakTranslation = viewModel::speakText,
+                    onQuickInstallModel = viewModel::quickInstallRecommendedModel,
+                    onCancelDownload = viewModel::cancelDownload,
                     onOpenModelHub = { currentTab = LlamaZTab.MODELS },
                     onShowMessage = { msg ->
                         scope.launch { snackbarHostState.showSnackbar(msg) }

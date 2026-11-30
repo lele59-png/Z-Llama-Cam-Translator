@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -20,7 +21,7 @@ class ModelDownloader(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -31,10 +32,25 @@ class ModelDownloader(private val context: Context) {
         return dir
     }
 
+    fun isValidGgufFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || file.length() < 1_000_000L) return false
+        return runCatching {
+            FileInputStream(file).use { fis ->
+                val header = ByteArray(4)
+                val read = fis.read(header)
+                read == 4 &&
+                    header[0] == 'G'.code.toByte() &&
+                    header[1] == 'G'.code.toByte() &&
+                    header[2] == 'U'.code.toByte() &&
+                    header[3] == 'F'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
     fun listInstalledModels(): List<InstalledModel> {
         val dir = modelsDir()
         val files = dir.listFiles { f ->
-            f.isFile && f.name.endsWith(".gguf", ignoreCase = true) && f.length() > 1_000_000L
+            f.isFile && f.name.endsWith(".gguf", ignoreCase = true) && isValidGgufFile(f)
         } ?: emptyArray()
 
         return files.sortedByDescending { it.lastModified() }.map { file ->
@@ -71,63 +87,79 @@ class ModelDownloader(private val context: Context) {
             )
         )
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                emit(DownloadState.Error(spec.id, "HTTP ${response.code}: Gagal mengunduh model"))
-                return@flow
-            }
-            val body = response.body ?: run {
-                emit(DownloadState.Error(spec.id, "Respons server kosong"))
-                return@flow
-            }
-            val contentLength = body.contentLength().takeIf { it > 0L }
-                ?: (spec.approxSizeMb.toLong() * 1024L * 1024L)
-
-            body.byteStream().use { input ->
-                FileOutputStream(partFile).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    var downloaded = 0L
-                    var lastEmitTime = System.currentTimeMillis()
-                    var lastBytes = 0L
-
-                    while (coroutineContext.isActive) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-
-                        val now = System.currentTimeMillis()
-                        val deltaMs = now - lastEmitTime
-                        if (deltaMs >= 250L) {
-                            val deltaBytes = downloaded - lastBytes
-                            val mbps = (deltaBytes.toFloat() / (1024f * 1024f)) / (deltaMs / 1000f)
-                            emit(
-                                DownloadState.Downloading(
-                                    modelId = spec.id,
-                                    downloadedBytes = downloaded,
-                                    totalBytes = contentLength,
-                                    speedMbps = mbps.coerceAtLeast(0f)
-                                )
-                            )
-                            lastEmitTime = now
-                            lastBytes = downloaded
-                        }
-                    }
-
-                    if (!coroutineContext.isActive) {
-                        partFile.delete()
-                        return@flow
-                    }
-                    output.flush()
+        try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    emit(DownloadState.Error(spec.id, "HTTP ${response.code}: Gagal mengunduh model dari Hugging Face"))
+                    return@flow
                 }
-            }
+                val contentType = response.header("Content-Type").orEmpty()
+                if (contentType.contains("text/html", ignoreCase = true)) {
+                    emit(DownloadState.Error(spec.id, "URL mengembalikan halaman HTML, bukan file GGUF."))
+                    return@flow
+                }
+                val body = response.body ?: run {
+                    emit(DownloadState.Error(spec.id, "Respons server kosong"))
+                    return@flow
+                }
+                val contentLength = body.contentLength().takeIf { it > 0L }
+                    ?: (spec.approxSizeMb.toLong() * 1024L * 1024L)
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                emit(DownloadState.Error(spec.id, "Gagal menyimpan file model ke penyimpanan internal"))
-                return@flow
+                body.byteStream().use { input ->
+                    FileOutputStream(partFile).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var downloaded = 0L
+                        var lastEmitTime = System.currentTimeMillis()
+                        var lastBytes = 0L
+
+                        while (coroutineContext.isActive) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+
+                            val now = System.currentTimeMillis()
+                            val deltaMs = now - lastEmitTime
+                            if (deltaMs >= 250L) {
+                                val deltaBytes = downloaded - lastBytes
+                                val mbps = (deltaBytes.toFloat() / (1024f * 1024f)) / (deltaMs / 1000f)
+                                emit(
+                                    DownloadState.Downloading(
+                                        modelId = spec.id,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = contentLength,
+                                        speedMbps = mbps.coerceAtLeast(0f)
+                                    )
+                                )
+                                lastEmitTime = now
+                                lastBytes = downloaded
+                            }
+                        }
+
+                        if (!coroutineContext.isActive) {
+                            partFile.delete()
+                            return@flow
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (!isValidGgufFile(partFile)) {
+                    partFile.delete()
+                    emit(DownloadState.Error(spec.id, "File unduhan bukan GGUF yang valid (header GGUF tidak ditemukan)."))
+                    return@flow
+                }
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!partFile.renameTo(targetFile)) {
+                    emit(DownloadState.Error(spec.id, "Gagal menyimpan file model ke penyimpanan internal"))
+                    return@flow
+                }
+                emit(DownloadState.Idle)
             }
-            emit(DownloadState.Idle)
+        } catch (t: Throwable) {
+            partFile.delete()
+            emit(DownloadState.Error(spec.id, t.message ?: "Koneksi terputus saat mengunduh model."))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -151,8 +183,9 @@ class ModelDownloader(private val context: Context) {
                 }
             } ?: error("Tidak dapat membaca file dari penyimpanan.")
 
-            require(partFile.length() > 1_000_000L) {
-                "File terlalu kecil atau bukan model GGUF yang valid."
+            if (!isValidGgufFile(partFile)) {
+                partFile.delete()
+                error("File bukan model GGUF yang valid (header GGUF tidak ditemukan).")
             }
 
             if (destFile.exists()) destFile.delete()
