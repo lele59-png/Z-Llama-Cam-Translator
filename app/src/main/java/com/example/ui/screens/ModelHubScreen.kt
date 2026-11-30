@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -43,6 +45,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -85,6 +89,8 @@ fun ModelHubScreen(
     onCancelDownload: () -> Unit,
     onImportLocalGguf: (Uri) -> Unit,
     onActivateModel: (InstalledModel) -> Unit,
+    onCleanRamNow: () -> Unit,
+    onToggleAutoCleanRam: (Boolean) -> Unit,
     onUnloadModel: () -> Unit,
     onDeleteModel: (InstalledModel) -> Unit,
     onUpdateParams: (Int, Int, Float) -> Unit,
@@ -177,6 +183,8 @@ fun ModelHubScreen(
         item {
             EngineControlCard(
                 uiState = uiState,
+                onCleanRamNow = onCleanRamNow,
+                onToggleAutoCleanRam = onToggleAutoCleanRam,
                 onUnloadModel = onUnloadModel,
                 onUpdateParams = onUpdateParams,
                 modifier = Modifier
@@ -293,6 +301,8 @@ fun ModelHubScreen(
 @Composable
 private fun EngineControlCard(
     uiState: LlamaZUiState,
+    onCleanRamNow: () -> Unit,
+    onToggleAutoCleanRam: (Boolean) -> Unit,
     onUnloadModel: () -> Unit,
     onUpdateParams: (Int, Int, Float) -> Unit,
     modifier: Modifier = Modifier
@@ -313,6 +323,7 @@ private fun EngineControlCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -336,7 +347,8 @@ private fun EngineControlCard(
                             color = PureWhite
                         )
                         val statusLine = when (val eng = uiState.engineState) {
-                            is EngineState.Ready -> "Aktif: ${eng.modelName}"
+                            is EngineState.Ready -> "Aktif di RAM: ${eng.modelName}"
+                            is EngineState.Standby -> "Standby (RAM bersih): ${eng.modelName}"
                             is EngineState.Loading -> "Memuat ${eng.modelName}..."
                             is EngineState.Error -> eng.message
                             EngineState.NoModel -> "Belum ada model aktif di memori"
@@ -346,6 +358,7 @@ private fun EngineControlCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = when (uiState.engineState) {
                                 is EngineState.Ready -> ReadyEmerald
+                                is EngineState.Standby -> PureWhite
                                 is EngineState.Loading -> WarningAmber
                                 is EngineState.Error -> SignalRed
                                 EngineState.NoModel -> MutedZinc
@@ -356,18 +369,69 @@ private fun EngineControlCard(
                     }
                 }
 
-                if (uiState.engineState is EngineState.Ready) {
-                    IconButton(
-                        onClick = onUnloadModel,
-                        modifier = Modifier.testTag("unload_model_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PowerSettingsNew,
-                            contentDescription = "Lepas model dari RAM",
-                            tint = SignalRed
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (uiState.engineState is EngineState.Ready) {
+                        IconButton(
+                            onClick = onCleanRamNow,
+                            modifier = Modifier.testTag("clean_ram_now_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CleaningServices,
+                                contentDescription = "Bersihkan RAM llama.cpp sekarang",
+                                tint = PureWhite
+                            )
+                        }
+                    }
+                    if (uiState.engineState is EngineState.Ready || uiState.engineState is EngineState.Standby) {
+                        IconButton(
+                            onClick = onUnloadModel,
+                            modifier = Modifier.testTag("unload_model_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PowerSettingsNew,
+                                contentDescription = "Lepas model dari memori",
+                                tint = SignalRed
+                            )
+                        }
                     }
                 }
+            }
+
+            HorizontalDivider(color = PanelBorder)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                ) {
+                    Text(
+                        text = "Auto Bersih RAM llama.cpp",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = PureWhite
+                    )
+                    Text(
+                        text = "Bebaskan RAM otomatis setelah 25 dtk idle atau saat memori rendah, lalu muat ulang otomatis saat menerjemahkan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedZinc
+                    )
+                }
+                Switch(
+                    checked = uiState.settings.autoCleanRam,
+                    onCheckedChange = onToggleAutoCleanRam,
+                    modifier = Modifier.testTag("auto_clean_ram_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = PureWhite,
+                        checkedTrackColor = CrimsonRed,
+                        uncheckedThumbColor = MutedZinc,
+                        uncheckedTrackColor = ElevatedSurface,
+                        uncheckedBorderColor = PanelBorder
+                    )
+                )
             }
 
             // CPU Threads & Max Tokens Sliders

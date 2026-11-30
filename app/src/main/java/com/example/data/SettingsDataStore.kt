@@ -21,6 +21,7 @@ data class LlamaZSettings(
     val sourceLangCode: String = LanguageOption.AUTO.code,
     val targetLangCode: String = LanguageOption.INDONESIAN.code,
     val autoTranslateLive: Boolean = true,
+    val autoCleanRam: Boolean = true,
     val cpuThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
     val maxTokens: Int = 128,
     val temperature: Float = 0.2f
@@ -33,6 +34,7 @@ class SettingsDataStore(private val context: Context) {
         val SOURCE_LANG = stringPreferencesKey("source_lang")
         val TARGET_LANG = stringPreferencesKey("target_lang")
         val AUTO_TRANSLATE_LIVE = booleanPreferencesKey("auto_translate_live")
+        val AUTO_CLEAN_RAM = booleanPreferencesKey("auto_clean_ram")
         val CPU_THREADS = intPreferencesKey("cpu_threads")
         val MAX_TOKENS = intPreferencesKey("max_tokens")
         val TEMPERATURE = floatPreferencesKey("temperature")
@@ -45,6 +47,7 @@ class SettingsDataStore(private val context: Context) {
             sourceLangCode = prefs[Keys.SOURCE_LANG] ?: LanguageOption.AUTO.code,
             targetLangCode = prefs[Keys.TARGET_LANG] ?: LanguageOption.INDONESIAN.code,
             autoTranslateLive = prefs[Keys.AUTO_TRANSLATE_LIVE] ?: true,
+            autoCleanRam = prefs[Keys.AUTO_CLEAN_RAM] ?: true,
             cpuThreads = (prefs[Keys.CPU_THREADS] ?: Runtime.getRuntime().availableProcessors().coerceIn(2, 4)).coerceIn(1, 6),
             maxTokens = (prefs[Keys.MAX_TOKENS] ?: 128).coerceIn(32, 256),
             temperature = (prefs[Keys.TEMPERATURE] ?: 0.2f).coerceIn(0f, 1f)
@@ -68,6 +71,10 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setAutoTranslateLive(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_TRANSLATE_LIVE] = enabled }
+    }
+
+    suspend fun setAutoCleanRam(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CLEAN_RAM] = enabled }
     }
 
     suspend fun setInferenceParams(threads: Int, maxTokens: Int, temperature: Float) {

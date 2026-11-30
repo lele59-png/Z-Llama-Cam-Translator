@@ -22,6 +22,7 @@ sealed interface EngineState {
     data object NoModel : EngineState
     data class Loading(val modelName: String) : EngineState
     data class Ready(val modelName: String, val modelPath: String) : EngineState
+    data class Standby(val modelName: String, val modelPath: String) : EngineState
     data class Error(val message: String) : EngineState
 }
 
@@ -51,6 +52,9 @@ class LlamaEngine {
     val engineState: StateFlow<EngineState> = _engineState.asStateFlow()
 
     private var loadedPath: String? = null
+    private var lastThreads: Int = 4
+    private var lastMaxTokens: Int = 128
+    private var lastTemperature: Float = 0.2f
 
     suspend fun loadModel(
         modelPath: String,
@@ -103,18 +107,36 @@ class LlamaEngine {
     }
 
     private fun applyParamsLocked(threads: Int, maxTokens: Int, temperature: Float) {
+        lastThreads = threads.coerceIn(1, 6)
+        lastMaxTokens = maxTokens.coerceIn(32, 256)
+        lastTemperature = temperature
         LlamaBridge.updateGenerateParams(
-            temperature = temperature,
-            maxTokens = maxTokens.coerceIn(32, 256),
+            temperature = lastTemperature,
+            maxTokens = lastMaxTokens,
             topP = 0.9f,
             topK = 40,
             repeatPenalty = 1.15f,
             contextLength = 512,
-            numThreads = threads.coerceIn(1, 6),
+            numThreads = lastThreads,
             useMmap = true,
             flashAttention = false,
             batchSize = 128
         )
+    }
+
+    suspend fun releaseMemoryStandby(): Boolean = withContext(Dispatchers.IO) {
+        cancelActiveGeneration()
+        engineMutex.withLock {
+            val current = _engineState.value
+            if (current is EngineState.Ready) {
+                runCatching { LlamaBridge.shutdown() }
+                loadedPath = null
+                _engineState.value = EngineState.Standby(current.modelName, current.modelPath)
+                true
+            } else {
+                false
+            }
+        }
     }
 
     fun translateStream(
@@ -132,7 +154,8 @@ class LlamaEngine {
             return@channelFlow
         }
 
-        if (_engineState.value !is EngineState.Ready) {
+        val currentBeforeLock = _engineState.value
+        if (currentBeforeLock !is EngineState.Ready && currentBeforeLock !is EngineState.Standby) {
             send(TranslationStreamEvent.Failed("Model GGUF belum dimuat ke llama.cpp."))
             return@channelFlow
         }
@@ -141,7 +164,28 @@ class LlamaEngine {
         cancelActiveGeneration()
 
         engineMutex.withLock {
-            if (_engineState.value !is EngineState.Ready) {
+            val lockedState = _engineState.value
+            if (lockedState is EngineState.Standby) {
+                _engineState.value = EngineState.Loading(lockedState.modelName)
+                val reloadOk = runCatching {
+                    val file = File(lockedState.modelPath)
+                    require(isValidGguf(file)) {
+                        "File model GGUF tidak valid atau terhapus."
+                    }
+                    applyParamsLocked(lastThreads, lastMaxTokens, lastTemperature)
+                    val initialized = LlamaBridge.initGenerateModel(lockedState.modelPath)
+                    check(initialized) {
+                        "llama.cpp gagal memuat ulang model GGUF ke RAM."
+                    }
+                    loadedPath = lockedState.modelPath
+                    _engineState.value = EngineState.Ready(lockedState.modelName, lockedState.modelPath)
+                }.onFailure { err ->
+                    loadedPath = null
+                    _engineState.value = EngineState.Error(err.message ?: "Gagal memuat ulang model")
+                    send(TranslationStreamEvent.Failed(err.message ?: "Gagal memuat ulang model"))
+                }.isSuccess
+                if (!reloadOk) return@withLock
+            } else if (lockedState !is EngineState.Ready) {
                 send(TranslationStreamEvent.Failed("Model GGUF belum siap."))
                 return@withLock
             }

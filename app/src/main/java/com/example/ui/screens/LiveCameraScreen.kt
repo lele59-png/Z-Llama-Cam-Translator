@@ -470,6 +470,7 @@ private fun TopHudBar(
         ) {
             val (badgeBg, dotColor, statusText) = when (engineState) {
                 is EngineState.Ready -> Triple(ReadyEmeraldBg, ReadyEmerald, engineState.modelName)
+                is EngineState.Standby -> Triple(ElevatedSurface, ReadyEmerald, "RAM HEMAT · SIAP")
                 is EngineState.Loading -> Triple(ElevatedSurface, WarningAmber, "MEMUAT...")
                 is EngineState.Error -> Triple(CrimsonContainer, SignalRed, "ERROR")
                 is EngineState.NoModel -> Triple(CrimsonContainer, CrimsonRed, "PASANG MODEL")
@@ -894,7 +895,9 @@ private fun TranslationHudCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (uiState.engineState is EngineState.Ready && !uiState.isTranslating) {
+                    val canTranslateEngine = uiState.engineState is EngineState.Ready ||
+                        uiState.engineState is EngineState.Standby
+                    if (canTranslateEngine && !uiState.isTranslating) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
                             modifier = Modifier
@@ -914,7 +917,7 @@ private fun TranslationHudCard(
                         }
                     }
                 }
-            } else if (uiState.engineState is EngineState.Ready) {
+            } else if (uiState.engineState is EngineState.Ready || uiState.engineState is EngineState.Standby) {
                 Text(
                     text = "Arahkan kamera ke teks cetak atau ketuk TEKS untuk menerjemahkan kalimat.",
                     style = MaterialTheme.typography.bodySmall,

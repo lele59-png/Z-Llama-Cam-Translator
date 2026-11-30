@@ -98,6 +98,12 @@ fun LlamaZApp(
         currentTab = LlamaZTab.CAMERA
     }
 
+    LaunchedEffect(currentTab) {
+        if (currentTab != LlamaZTab.CAMERA) {
+            viewModel.onCameraPaused()
+        }
+    }
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -215,6 +221,8 @@ fun LlamaZApp(
                     onCancelDownload = viewModel::cancelDownload,
                     onImportLocalGguf = viewModel::importLocalGguf,
                     onActivateModel = viewModel::activateModel,
+                    onCleanRamNow = viewModel::cleanRamNow,
+                    onToggleAutoCleanRam = viewModel::setAutoCleanRam,
                     onUnloadModel = viewModel::unloadCurrentModel,
                     onDeleteModel = viewModel::deleteInstalledModel,
                     onUpdateParams = viewModel::updateInferenceParams

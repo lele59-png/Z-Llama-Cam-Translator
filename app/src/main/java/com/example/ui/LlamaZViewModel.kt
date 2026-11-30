@@ -22,6 +22,7 @@ import com.example.data.SettingsDataStore
 import com.example.data.TranslationRecord
 import com.example.data.TranslationStreamEvent
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -72,6 +73,7 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
 
     private var downloadJob: Job? = null
     private var translateJob: Job? = null
+    private var idleCleanupJob: Job? = null
     private var lastAutoTranslateMs = 0L
     private var lastSubmittedNormalizedOcr = ""
     private var lastCandidateOcr = ""
@@ -79,6 +81,11 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+
+    companion object {
+        private const val IDLE_RAM_CLEANUP_MS = 25_000L
+        private const val BACKGROUND_RAM_CLEANUP_MS = 5_000L
+    }
 
     private val memoryCallbacks = object : ComponentCallbacks2 {
         @Suppress("DEPRECATION")
@@ -135,13 +142,16 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
             if (modelToLoad.isNotBlank()) {
                 val installed = _uiState.value.installedModels.firstOrNull { it.filePath == modelToLoad }
                 val name = installed?.displayName ?: File(modelToLoad).nameWithoutExtension
-                llamaEngine.loadModel(
+                val loaded = llamaEngine.loadModel(
                     modelPath = modelToLoad,
                     displayName = name,
                     threads = initialSettings.cpuThreads,
                     maxTokens = initialSettings.maxTokens,
                     temperature = initialSettings.temperature
                 )
+                if (loaded.isSuccess) {
+                    scheduleIdleRamCleanup()
+                }
             }
 
             settingsStore.settingsFlow.collect { updated ->
@@ -179,7 +189,7 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         if (!state.settings.autoTranslateLive) return
-        if (state.engineState !is EngineState.Ready) return
+        if (state.engineState !is EngineState.Ready && state.engineState !is EngineState.Standby) return
         if (state.isTranslating) return
 
         val normalized = result.fullText.replace(Regex("\\s+"), " ").trim()
@@ -216,11 +226,15 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
                 ocrBlocks = emptyList()
             )
         }
+        if (_uiState.value.settings.autoCleanRam && _uiState.value.engineState is EngineState.Ready) {
+            scheduleIdleRamCleanup(BACKGROUND_RAM_CLEANUP_MS)
+        }
     }
 
     private fun handleMemoryTrim(isCritical: Boolean) {
         llamaEngine.cancelActiveGeneration()
         translateJob?.cancel()
+        idleCleanupJob?.cancel()
         val wasAutoLive = _uiState.value.settings.autoTranslateLive
         _uiState.update {
             it.copy(
@@ -230,7 +244,29 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (isCritical && wasAutoLive) {
             setAutoTranslateLive(false)
-            _toastEvents.tryEmit("Memori perangkat rendah: Auto Live dijeda sementara untuk mencegah keluar paksa.")
+        }
+        if (isCritical || _uiState.value.settings.autoCleanRam) {
+            viewModelScope.launch {
+                val released = llamaEngine.releaseMemoryStandby()
+                if (released && isCritical) {
+                    _toastEvents.tryEmit("RAM llama.cpp dibersihkan otomatis agar aplikasi tetap stabil.")
+                }
+            }
+        }
+    }
+
+    private fun scheduleIdleRamCleanup(delayMs: Long = IDLE_RAM_CLEANUP_MS) {
+        idleCleanupJob?.cancel()
+        if (!_uiState.value.settings.autoCleanRam) return
+        idleCleanupJob = viewModelScope.launch {
+            delay(delayMs)
+            val current = _uiState.value
+            if (!current.isTranslating &&
+                current.settings.autoCleanRam &&
+                current.engineState is EngineState.Ready
+            ) {
+                llamaEngine.releaseMemoryStandby()
+            }
         }
     }
 
@@ -288,21 +324,27 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         llamaEngine.cancelActiveGeneration()
         translateJob?.cancel()
         _uiState.update { it.copy(isTranslating = false) }
+        scheduleIdleRamCleanup()
     }
 
     fun translateText(text: String, saveToHistory: Boolean) {
         val state = _uiState.value
         val engine = state.engineState
-        if (engine !is EngineState.Ready) {
-            _uiState.update {
-                it.copy(
-                    translationError = "Model GGUF belum terpasang. Ketuk tombol unduh di atas untuk memasang model ringan.",
-                    isTranslating = false
-                )
+        val modelNameForRecord = when (engine) {
+            is EngineState.Ready -> engine.modelName
+            is EngineState.Standby -> engine.modelName
+            else -> {
+                _uiState.update {
+                    it.copy(
+                        translationError = "Model GGUF belum terpasang. Ketuk tombol unduh di atas untuk memasang model ringan.",
+                        isTranslating = false
+                    )
+                }
+                return
             }
-            return
         }
 
+        idleCleanupJob?.cancel()
         llamaEngine.cancelActiveGeneration()
         translateJob?.cancel()
 
@@ -355,13 +397,14 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
                                     translatedText = event.finalText,
                                     sourceLangCode = sourceLang.code,
                                     targetLangCode = targetLang.code,
-                                    modelName = engine.modelName,
+                                    modelName = modelNameForRecord,
                                     tokensPerSec = event.tokensPerSec,
                                     elapsedMs = event.elapsedMs,
                                     timestampMs = System.currentTimeMillis()
                                 )
                             )
                         }
+                        scheduleIdleRamCleanup()
                     }
 
                     is TranslationStreamEvent.Failed -> {
@@ -371,6 +414,7 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
                                 translationError = event.message
                             )
                         }
+                        scheduleIdleRamCleanup()
                     }
                 }
             }
@@ -413,7 +457,8 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             settingsStore.setLanguages(sourceCode, safeTarget)
             val currentText = _uiState.value.lastSourceTranslated.ifBlank { _uiState.value.ocrText }
-            if (currentText.isNotBlank() && _uiState.value.engineState is EngineState.Ready) {
+            val eng = _uiState.value.engineState
+            if (currentText.isNotBlank() && (eng is EngineState.Ready || eng is EngineState.Standby)) {
                 translateText(currentText, saveToHistory = false)
             }
         }
@@ -500,8 +545,10 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
                 settingsStore.setActiveModelPath(model.filePath)
                 _toastEvents.tryEmit("llama.cpp aktif: ${model.displayName}")
                 val existingText = _uiState.value.ocrText.trim()
-                if (existingText.length >= 3) {
+                if (existingText.length >= 4 && existingText.any { it.isLetter() }) {
                     translateText(existingText, saveToHistory = false)
+                } else {
+                    scheduleIdleRamCleanup()
                 }
             }.onFailure { err ->
                 _toastEvents.tryEmit(err.message ?: "Gagal memuat model")
@@ -509,8 +556,36 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun cleanRamNow() {
+        viewModelScope.launch {
+            idleCleanupJob?.cancel()
+            translateJob?.cancel()
+            _uiState.update { it.copy(isTranslating = false) }
+            val released = llamaEngine.releaseMemoryStandby()
+            if (released) {
+                _toastEvents.tryEmit("RAM llama.cpp dibersihkan. Model otomatis dimuat saat menerjemahkan.")
+            } else {
+                _toastEvents.tryEmit("RAM llama.cpp sudah dalam kondisi bersih.")
+            }
+        }
+    }
+
+    fun setAutoCleanRam(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setAutoCleanRam(enabled)
+            if (enabled) {
+                scheduleIdleRamCleanup()
+                _toastEvents.tryEmit("Pembersihan RAM otomatis diaktifkan.")
+            } else {
+                idleCleanupJob?.cancel()
+                _toastEvents.tryEmit("Pembersihan RAM otomatis dimatikan.")
+            }
+        }
+    }
+
     fun unloadCurrentModel() {
         viewModelScope.launch {
+            idleCleanupJob?.cancel()
             translateJob?.cancel()
             llamaEngine.unloadModel()
             settingsStore.setActiveModelPath("")
@@ -521,7 +596,10 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteInstalledModel(model: InstalledModel) {
         viewModelScope.launch {
             val active = _uiState.value.engineState
-            if (active is EngineState.Ready && active.modelPath == model.filePath) {
+            val matchesActive = (active is EngineState.Ready && active.modelPath == model.filePath) ||
+                (active is EngineState.Standby && active.modelPath == model.filePath)
+            if (matchesActive) {
+                idleCleanupJob?.cancel()
                 llamaEngine.unloadModel()
                 settingsStore.setActiveModelPath("")
             }
@@ -560,6 +638,7 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         getApplication<Application>().unregisterComponentCallbacks(memoryCallbacks)
+        idleCleanupJob?.cancel()
         llamaEngine.cancelActiveGeneration()
         translateJob?.cancel()
         downloadJob?.cancel()
