@@ -21,8 +21,8 @@ data class LlamaZSettings(
     val sourceLangCode: String = LanguageOption.AUTO.code,
     val targetLangCode: String = LanguageOption.INDONESIAN.code,
     val autoTranslateLive: Boolean = true,
-    val cpuThreads: Int = 4,
-    val maxTokens: Int = 160,
+    val cpuThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+    val maxTokens: Int = 128,
     val temperature: Float = 0.2f
 )
 
@@ -45,8 +45,8 @@ class SettingsDataStore(private val context: Context) {
             sourceLangCode = prefs[Keys.SOURCE_LANG] ?: LanguageOption.AUTO.code,
             targetLangCode = prefs[Keys.TARGET_LANG] ?: LanguageOption.INDONESIAN.code,
             autoTranslateLive = prefs[Keys.AUTO_TRANSLATE_LIVE] ?: true,
-            cpuThreads = (prefs[Keys.CPU_THREADS] ?: 4).coerceIn(1, 8),
-            maxTokens = (prefs[Keys.MAX_TOKENS] ?: 160).coerceIn(32, 512),
+            cpuThreads = (prefs[Keys.CPU_THREADS] ?: Runtime.getRuntime().availableProcessors().coerceIn(2, 4)).coerceIn(1, 6),
+            maxTokens = (prefs[Keys.MAX_TOKENS] ?: 128).coerceIn(32, 256),
             temperature = (prefs[Keys.TEMPERATURE] ?: 0.2f).coerceIn(0f, 1f)
         )
     }

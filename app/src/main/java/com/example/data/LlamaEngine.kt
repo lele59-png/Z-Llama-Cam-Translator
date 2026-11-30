@@ -105,15 +105,15 @@ class LlamaEngine {
     private fun applyParamsLocked(threads: Int, maxTokens: Int, temperature: Float) {
         LlamaBridge.updateGenerateParams(
             temperature = temperature,
-            maxTokens = maxTokens,
+            maxTokens = maxTokens.coerceIn(32, 256),
             topP = 0.9f,
             topK = 40,
             repeatPenalty = 1.15f,
-            contextLength = 1024,
-            numThreads = threads,
+            contextLength = 512,
+            numThreads = threads.coerceIn(1, 6),
             useMmap = true,
             flashAttention = false,
-            batchSize = 256
+            batchSize = 128
         )
     }
 

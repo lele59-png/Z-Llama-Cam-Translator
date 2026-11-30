@@ -49,6 +49,8 @@ class ModelDownloader(private val context: Context) {
 
     fun listInstalledModels(): List<InstalledModel> {
         val dir = modelsDir()
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".part", ignoreCase = true) }
+            ?.forEach { it.delete() }
         val files = dir.listFiles { f ->
             f.isFile && f.name.endsWith(".gguf", ignoreCase = true) && isValidGgufFile(f)
         } ?: emptyArray()

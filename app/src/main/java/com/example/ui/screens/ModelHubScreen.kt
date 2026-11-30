@@ -384,16 +384,16 @@ private fun EngineControlCard(
                     )
                 }
                 Slider(
-                    value = uiState.settings.cpuThreads.toFloat(),
+                    value = uiState.settings.cpuThreads.coerceIn(1, 6).toFloat(),
                     onValueChange = {
                         onUpdateParams(
-                            it.roundToInt().coerceIn(1, 8),
+                            it.roundToInt().coerceIn(1, 6),
                             uiState.settings.maxTokens,
                             uiState.settings.temperature
                         )
                     },
-                    valueRange = 1f..8f,
-                    steps = 6,
+                    valueRange = 1f..6f,
+                    steps = 4,
                     colors = SliderDefaults.colors(
                         thumbColor = PureWhite,
                         activeTrackColor = CrimsonRed,
@@ -413,16 +413,16 @@ private fun EngineControlCard(
                     )
                 }
                 Slider(
-                    value = uiState.settings.maxTokens.toFloat(),
+                    value = uiState.settings.maxTokens.coerceIn(64, 256).toFloat(),
                     onValueChange = {
                         onUpdateParams(
                             uiState.settings.cpuThreads,
-                            (it / 32f).roundToInt() * 32,
+                            ((it / 32f).roundToInt() * 32).coerceIn(64, 256),
                             uiState.settings.temperature
                         )
                     },
-                    valueRange = 64f..320f,
-                    steps = 7,
+                    valueRange = 64f..256f,
+                    steps = 5,
                     colors = SliderDefaults.colors(
                         thumbColor = PureWhite,
                         activeTrackColor = CrimsonRed,

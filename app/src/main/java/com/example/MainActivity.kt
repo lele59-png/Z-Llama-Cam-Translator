@@ -203,6 +203,7 @@ fun LlamaZApp(
                     onQuickInstallModel = viewModel::quickInstallRecommendedModel,
                     onCancelDownload = viewModel::cancelDownload,
                     onOpenModelHub = { currentTab = LlamaZTab.MODELS },
+                    onPauseCamera = viewModel::onCameraPaused,
                     onShowMessage = { msg ->
                         scope.launch { snackbarHostState.showSnackbar(msg) }
                     }

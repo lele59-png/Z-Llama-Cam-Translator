@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.net.Uri
 import android.speech.tts.TextToSpeech
 import androidx.lifecycle.AndroidViewModel
@@ -78,8 +80,33 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        @Suppress("DEPRECATION")
+        override fun onTrimMemory(level: Int) {
+            when {
+                level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                    onCameraPaused()
+                }
+                level == 15 || // TRIM_MEMORY_RUNNING_CRITICAL
+                    level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                    handleMemoryTrim(isCritical = true)
+                }
+                level == 10 -> { // TRIM_MEMORY_RUNNING_LOW
+                    handleMemoryTrim(isCritical = false)
+                }
+            }
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+        override fun onLowMemory() {
+            handleMemoryTrim(isCritical = true)
+        }
+    }
+
     init {
         initTts(application)
+        application.registerComponentCallbacks(memoryCallbacks)
 
         viewModelScope.launch {
             llamaEngine.engineState.collect { engine ->
@@ -138,13 +165,17 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         if (state.isFrozen) return
 
-        _uiState.update {
-            it.copy(
-                ocrText = result.fullText,
-                ocrBlocks = result.blocks,
-                ocrImageWidth = result.imageWidth,
-                ocrImageHeight = result.imageHeight
-            )
+        val sameText = result.fullText == state.ocrText
+        val sameBlocks = result.blocks == state.ocrBlocks
+        if (!sameText || !sameBlocks) {
+            _uiState.update {
+                it.copy(
+                    ocrText = result.fullText,
+                    ocrBlocks = result.blocks,
+                    ocrImageWidth = result.imageWidth,
+                    ocrImageHeight = result.imageHeight
+                )
+            }
         }
 
         if (!state.settings.autoTranslateLive) return
@@ -152,7 +183,7 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
         if (state.isTranslating) return
 
         val normalized = result.fullText.replace(Regex("\\s+"), " ").trim()
-        if (normalized.length < 3) {
+        if (normalized.length < 4 || !normalized.any { it.isLetter() }) {
             candidateStableCount = 0
             return
         }
@@ -168,10 +199,38 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
 
         val now = System.currentTimeMillis()
         val changedEnough = !isTextSimilar(normalized, lastSubmittedNormalizedOcr)
-        if (changedEnough && now - lastAutoTranslateMs >= 1800L) {
+        if (changedEnough && now - lastAutoTranslateMs >= 2800L) {
             lastAutoTranslateMs = now
             lastSubmittedNormalizedOcr = normalized
             translateText(result.fullText.trim(), saveToHistory = false)
+        }
+    }
+
+    fun onCameraPaused() {
+        llamaEngine.cancelActiveGeneration()
+        translateJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isTranslating = false,
+                isTorchOn = false,
+                ocrBlocks = emptyList()
+            )
+        }
+    }
+
+    private fun handleMemoryTrim(isCritical: Boolean) {
+        llamaEngine.cancelActiveGeneration()
+        translateJob?.cancel()
+        val wasAutoLive = _uiState.value.settings.autoTranslateLive
+        _uiState.update {
+            it.copy(
+                isTranslating = false,
+                ocrBlocks = emptyList()
+            )
+        }
+        if (isCritical && wasAutoLive) {
+            setAutoTranslateLive(false)
+            _toastEvents.tryEmit("Memori perangkat rendah: Auto Live dijeda sementara untuk mencegah keluar paksa.")
         }
     }
 
@@ -473,9 +532,11 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateInferenceParams(threads: Int, maxTokens: Int, temperature: Float) {
+        val safeThreads = threads.coerceIn(1, 6)
+        val safeMaxTokens = maxTokens.coerceIn(32, 256)
         viewModelScope.launch {
-            settingsStore.setInferenceParams(threads, maxTokens, temperature)
-            llamaEngine.updateParameters(threads, maxTokens, temperature)
+            settingsStore.setInferenceParams(safeThreads, safeMaxTokens, temperature)
+            llamaEngine.updateParameters(safeThreads, safeMaxTokens, temperature)
         }
     }
 
@@ -498,6 +559,7 @@ class LlamaZViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        getApplication<Application>().unregisterComponentCallbacks(memoryCallbacks)
         llamaEngine.cancelActiveGeneration()
         translateJob?.cancel()
         downloadJob?.cancel()

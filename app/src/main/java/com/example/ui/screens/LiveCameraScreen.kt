@@ -79,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +94,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.camera.OcrFrameResult
@@ -133,6 +136,7 @@ fun LiveCameraScreen(
     onQuickInstallModel: () -> Unit,
     onCancelDownload: () -> Unit,
     onOpenModelHub: () -> Unit,
+    onPauseCamera: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -163,7 +167,9 @@ fun LiveCameraScreen(
         if (hasCameraPermission) {
             CameraPreviewLayer(
                 isTorchOn = uiState.isTorchOn,
+                isFrozen = uiState.isFrozen,
                 onOcrFrame = onOcrFrame,
+                onPauseCamera = onPauseCamera,
                 modifier = Modifier.fillMaxSize()
             )
             HudOverlay(
@@ -307,11 +313,16 @@ fun LiveCameraScreen(
 @Composable
 private fun CameraPreviewLayer(
     isTorchOn: Boolean,
+    isFrozen: Boolean,
     onOcrFrame: (OcrFrameResult) -> Unit,
+    onPauseCamera: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentIsFrozen by rememberUpdatedState(isFrozen)
+    val currentOnPauseCamera by rememberUpdatedState(onPauseCamera)
+
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -322,6 +333,10 @@ private fun CameraPreviewLayer(
     val analyzer = remember { TextRecognitionAnalyzer(onOcrFrame) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
+    LaunchedEffect(isFrozen) {
+        analyzer.isPaused = isFrozen
+    }
+
     LaunchedEffect(isTorchOn, boundCamera) {
         boundCamera?.let { cam ->
             if (cam.cameraInfo.hasFlashUnit()) {
@@ -331,8 +346,32 @@ private fun CameraPreviewLayer(
     }
 
     DisposableEffect(lifecycleOwner) {
+        var disposed = false
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    analyzer.isPaused = true
+                    boundCamera?.let { cam ->
+                        if (cam.cameraInfo.hasFlashUnit()) {
+                            cam.cameraControl.enableTorch(false)
+                        }
+                    }
+                    currentOnPauseCamera()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    analyzer.isPaused = currentIsFrozen
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+
         val listener = Runnable {
+            if (disposed || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.INITIALIZED)) {
+                return@Runnable
+            }
             val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull()
                 ?: return@Runnable
 
@@ -366,11 +405,17 @@ private fun CameraPreviewLayer(
         cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
 
         onDispose {
-            runCatching {
-                cameraProviderFuture.get().unbindAll()
+            disposed = true
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            analyzer.isPaused = true
+            if (cameraProviderFuture.isDone && !cameraProviderFuture.isCancelled) {
+                runCatching {
+                    cameraProviderFuture.get().unbindAll()
+                }
             }
+            boundCamera = null
             analyzer.close()
-            analyzerExecutor.shutdown()
+            analyzerExecutor.shutdownNow()
         }
     }
 
